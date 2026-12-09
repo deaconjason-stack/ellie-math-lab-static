@@ -960,6 +960,7 @@ function init3D(){
   var buildings=[];
   var labelAnchors=[];
   var labelV=new THREE.Vector3();
+  var labelW=new THREE.Vector3();
   function makeLabel(text){
     var cv=document.createElement("canvas");cv.width=256;cv.height=64;
     var c=cv.getContext("2d");
@@ -1052,7 +1053,18 @@ function init3D(){
        Market behind Shape Park). The camera was also built with aspect
        640/380 while the canvas is ~1180 wide, narrowing the horizontal
        FOV so side labels sat at NDC +/-0.87..1.00 on first load (fixed
-       above by reading the aspect from the canvas at construction). */
+       above by reading the aspect from the canvas at construction).
+       Round-3: round-2's extent math used the straight-line camera
+       distance, but a sprite's true on-screen half-width is set by its
+       view-space depth — the clamp under-measured side pills by up to
+       ~1.34x, so Shape Park and Fluency Arcade still ran 3-8px off the
+       frame edge and Place Value / Fluency still overlapped 11x8px.
+       The half-widths below now use view-space depth (labelW), which is
+       exact for the clamped position. Round-2 also assumed a 1180px
+       canvas; the canvas is in the left column of a 1.15fr/.85fr grid,
+       so it is really ~628px wide at a 1920px viewport (aspect ~1.65)
+       — the side anchors sit at NDC +/-0.98..1.02 and the clamp has to
+       work, not just sit idle. */
     var tanV=Math.tan(camera.fov*Math.PI/360);
     var tanH=tanV*camera.aspect;
     var placed=[];
@@ -1061,18 +1073,36 @@ function init3D(){
       labelV.project(camera);
       if(labelV.z>1){a.sp.visible=false;return;}
       a.sp.visible=true;
-      var dx=a.g.position.x-camera.position.x;
-      var dy=a.yOff-camera.position.y;
-      var dz=a.g.position.z-camera.position.z;
-      var d=Math.max(8,Math.sqrt(dx*dx+dy*dy+dz*dz));
+      /* Round-3: a billboard sprite's on-screen size is set by its
+         VIEW-SPACE DEPTH (distance along the camera axis), not by the
+         straight-line distance to the camera. Round-2 used the
+         straight-line distance, which under-measures the true pill
+         half-width by d/depth — up to ~1.34x for the side stations at
+         this canvas's real aspect (~1.65, not 3.1: the canvas sits in
+         the left column of a 1.15fr/.85fr grid, so it is ~628px wide,
+         not 1180) — so the clamp placed pills 3-8px off the frame edge
+         and the de-collision missed real overlaps (Place Value /
+         Fluency). Depth is the -z of the anchor in camera space; it is
+         unchanged by the clamp move below (same NDC z), so a pill
+         clamped with the depth-based half-width is exactly in frame. */
+      labelW.set(a.g.position.x,a.yOff,a.g.position.z);
+      labelW.applyMatrix4(camera.matrixWorldInverse);
+      /* the floor (1 unit) is only a divide-by-zero guard for a label
+         right at the camera; the size cap below handles closeness */
+      var depth=Math.max(1,-labelW.z);
       /* keep far labels readable: at least ~0.20 NDC wide on screen
          (~118px on a desktop canvas, ~11px text) — the far stations sit
          45-50 units out, where the unboosted pill is only ~44px wide */
-      var hwNat=(2.7/d)/tanH;
+      var hwNat=(2.7/depth)/tanH;
       var boost=Math.max(1,Math.min(3.5,0.10/hwNat));
       a.sp.scale.set(5.4*boost,1.35*boost,1);
       var hw=hwNat*boost;
-      var hh=(0.675*boost/d)/tanV;
+      var hh=(0.675*boost/depth)/tanV;
+      /* cap: if the camera has walked right up to a station, its pill
+         must not explode past the frame — shrink it to at most 0.40 NDC
+         half-width (still large and readable on screen). At spawn no
+         label is near this cap, so first load is unaffected. */
+      if(hw>0.40){var sh=0.40/hw;boost*=sh;a.sp.scale.set(5.4*boost,1.35*boost,1);hw=0.40;hh=(0.675*boost/depth)/tanV;}
       var limX=Math.max(0,1-hw-0.02);
       var limY=Math.max(0,1-hh-0.02);
       var cx=Math.max(-limX,Math.min(limX,labelV.x));
