@@ -913,7 +913,7 @@ function init3D(){
   var scene=new THREE.Scene();
   scene.background=new THREE.Color(0xbbdefb);
   scene.fog=new THREE.Fog(0xbbdefb,60,140);
-  var camera=new THREE.PerspectiveCamera(55,640/380,0.1,300);
+  var camera=new THREE.PerspectiveCamera(55,(canvas.clientWidth||640)/380,0.1,300);
   scene.add(new THREE.AmbientLight(0xffffff,0.75));
   var sun=new THREE.DirectionalLight(0xfff9c4,0.9);
   sun.position.set(30,50,20);scene.add(sun);
@@ -1044,15 +1044,68 @@ function init3D(){
     camera.position.set(target.x+Math.sin(yaw)*dist,hh,target.z+Math.cos(yaw)*dist);
     camera.lookAt(target.x,2,target.z);
     camera.updateMatrixWorld();
+    /* Labels: extent-aware screen clamp + de-collision (round-2 fix).
+       Round-1 clamped only the label CENTRE to NDC +/-0.84, but a pill's
+       own half-width (up to 0.22 NDC up close) was ignored, so near pills
+       still ran off the edge; and several labels clamped onto the same
+       edge line, the nearer pill occluding the farther one (Measure
+       Market behind Shape Park). The camera was also built with aspect
+       640/380 while the canvas is ~1180 wide, narrowing the horizontal
+       FOV so side labels sat at NDC +/-0.87..1.00 on first load (fixed
+       above by reading the aspect from the canvas at construction). */
+    var tanV=Math.tan(camera.fov*Math.PI/360);
+    var tanH=tanV*camera.aspect;
+    var placed=[];
     labelAnchors.forEach(function(a){
       labelV.set(a.g.position.x,a.yOff,a.g.position.z);
       labelV.project(camera);
       if(labelV.z>1){a.sp.visible=false;return;}
       a.sp.visible=true;
-      labelV.x=Math.max(-0.84,Math.min(0.84,labelV.x));
-      labelV.y=Math.max(-0.84,Math.min(0.84,labelV.y));
+      var dx=a.g.position.x-camera.position.x;
+      var dy=a.yOff-camera.position.y;
+      var dz=a.g.position.z-camera.position.z;
+      var d=Math.max(8,Math.sqrt(dx*dx+dy*dy+dz*dz));
+      /* keep far labels readable: at least ~0.20 NDC wide on screen
+         (~118px on a desktop canvas, ~11px text) — the far stations sit
+         45-50 units out, where the unboosted pill is only ~44px wide */
+      var hwNat=(2.7/d)/tanH;
+      var boost=Math.max(1,Math.min(3.5,0.10/hwNat));
+      a.sp.scale.set(5.4*boost,1.35*boost,1);
+      var hw=hwNat*boost;
+      var hh=(0.675*boost/d)/tanV;
+      var limX=Math.max(0,1-hw-0.02);
+      var limY=Math.max(0,1-hh-0.02);
+      var cx=Math.max(-limX,Math.min(limX,labelV.x));
+      var cy=Math.max(-limY,Math.min(limY,labelV.y));
+      placed.push({a:a,cx:cx,cy:cy,hw:hw,hh:hh,z:labelV.z});
+    });
+    /* de-collide: push overlapping pills apart vertically (smallest move),
+       then re-clamp into the frame; bounded passes, deterministic per frame */
+    var pi,pj,pass;
+    for(pass=0;pass<4;pass++){
+      var moved=false;
+      for(pi=0;pi<placed.length;pi++){
+        for(pj=pi+1;pj<placed.length;pj++){
+          var A=placed[pi],B=placed[pj];
+          var ox=Math.min(A.cx+A.hw,B.cx+B.hw)-Math.max(A.cx-A.hw,B.cx-B.hw);
+          var oy=Math.min(A.cy+A.hh,B.cy+B.hh)-Math.max(A.cy-A.hh,B.cy-B.hh);
+          if(ox>0.005&&oy>0.005){
+            var push=(oy+0.015)/2;
+            var up=A.cy>=B.cy?A:B,dn=A.cy>=B.cy?B:A;
+            up.cy+=push;dn.cy-=push;
+            var limU=Math.max(0,1-up.hh-0.02),limD=Math.max(0,1-dn.hh-0.02);
+            up.cy=Math.max(-limU,Math.min(limU,up.cy));
+            dn.cy=Math.max(-limD,Math.min(limD,dn.cy));
+            moved=true;
+          }
+        }
+      }
+      if(!moved){break;}
+    }
+    placed.forEach(function(r){
+      labelV.set(r.cx,r.cy,r.z);
       labelV.unproject(camera);
-      a.sp.position.set(labelV.x-a.g.position.x,labelV.y,labelV.z-a.g.position.z);
+      r.a.sp.position.set(labelV.x-r.a.g.position.x,labelV.y,labelV.z-r.a.g.position.z);
     });
     ellie.rotation.y+=dt*0.5;
     renderer.render(scene,camera);
